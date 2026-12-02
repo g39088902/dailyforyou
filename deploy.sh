@@ -10,13 +10,23 @@ set -euo pipefail
 #   ./deploy.sh frontend   # 只部署前端
 #
 # 可通过环境变量覆盖：REMOTE / REMOTE_DIR / SITE
-
-REMOTE="${REMOTE:-root@134.175.155.179}"
-REMOTE_DIR="${REMOTE_DIR:-/opt/dailyhot}"
-SITE="${SITE:-https://134.175.155.179:8081}"
-TARGET="${1:-all}"
+# 服务器地址也可以写在 deploy/.remote（已 gitignore，不入库）。
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REMOTE_FILE="$ROOT/deploy/.remote"
+
+if [ -n "${REMOTE:-}" ]; then
+  REMOTE="$REMOTE"
+elif [ -f "$REMOTE_FILE" ]; then
+  REMOTE="$(tr -d '\r\n' < "$REMOTE_FILE")"
+else
+  echo "缺少服务器地址：请在 deploy/.remote 写入 root@<your-server-ip>（该文件已被 gitignore），或设置 REMOTE 环境变量。" >&2
+  exit 1
+fi
+
+REMOTE_DIR="${REMOTE_DIR:-/opt/dailyhot}"
+SITE="${SITE:-https://39088902.xyz:18443}"
+TARGET="${1:-all}"
 
 info() { printf '\033[36m▶ %s\033[0m\n' "$1"; }
 ok()   { printf '\033[32m✓ %s\033[0m\n' "$1"; }

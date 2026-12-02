@@ -32,3 +32,7 @@ logs/
 .workbuddy/
 .workbuddy-ai/
 coverage/
+
+# 部署目标地址（含服务器 IP / 主机名，严禁入库）
+deploy/.remote
+deploy/*.local

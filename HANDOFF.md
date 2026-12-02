@@ -1,5 +1,11 @@
 # 部署交接单（HANDOFF）
 
+> ⚠️ **历史文档（2026-10-20 快照），内容已过期。**
+> 该服务器（原 `<OLD_SERVER_IP>`，IP 已废弃）已于 2026-12-02 前彻底不可达，本文件中的端口（8081 / 8080）、
+> 目录布局、`LIBSQL_URL` 写法全部作废。
+> **当前生产部署以 [DEPLOYMENT.md](./DEPLOYMENT.md) 为准**（站点 `https://39088902.xyz:18443`，Docker sqld + 18443 单端口）。
+> 本文件仅作迁移历史留档，服务器地址已替换为 `<SERVER_IP>` 占位符。
+
 生成时间：2026-10-20 14:50 GMT+8
 用途：本机运行环境的文件删除策略过严，导致前端构建的 PWA 阶段挂起。
 以下为**已完成状态**与**剩余任务**，可在任意终端 / 其他 harness 直接执行。
@@ -12,8 +18,8 @@
 
 | 项 | 值 |
 | :--- | :--- |
-| 主机 | `root@134.175.155.179`（Ubuntu，Node v22.22.1 / pnpm 12.14.0 / PM2 7.0.4） |
-| 站点入口 | **http://134.175.155.179:8081** |
+| 主机 | `root@<SERVER_IP>`（Ubuntu，Node v22.22.1 / pnpm 12.14.0 / PM2 7.0.4） |
+| 站点入口 | **http://<SERVER_IP>:8081** |
 | 安全组 | 已放行 `8081`、`8080` |
 
 端口占用（**不要再动**）：
@@ -51,16 +57,16 @@
   - `location /` → `/opt/dailyhot/front/dist`（SPA 回退）
 - PM2 已由 systemd `pm2-root.service` 托管并 `pm2 save`，开机自启。
 - 生产 `.env` 关键值：`PORT=6690`、`HOST=127.0.0.1`、`LIBSQL_URL=http://127.0.0.1:8080`、
-  `AUTH_DOMAIN=134.175.155.179:8081`、`AUTH_URI=http://134.175.155.179:8081`、`DEFAULT_USER_ADDRESS=0x8852…3d93`。
+  `AUTH_DOMAIN=<SERVER_IP>:8081`、`AUTH_URI=http://<SERVER_IP>:8081`、`DEFAULT_USER_ADDRESS=0x8852…3d93`。
 - 前端构建变量：`frontend/.env.production` → `VITE_GLOBAL_API="/api"`、`VITE_FEED_API="/feed"`。
 
 ### 1.3 已验证
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" http://134.175.155.179:8081/                      # 200
-curl -s -o /dev/null -w "%{http_code}\n" http://134.175.155.179:8081/api/auth/providers    # 200
-curl -s -o /dev/null -w "%{http_code}\n" http://134.175.155.179:8081/api/score             # 401 + needLogin
-curl -s -o /dev/null -w "%{http_code}\n" http://134.175.155.179:8081/feed/cls?limit=3      # 200 + 入库 news_items
+curl -s -o /dev/null -w "%{http_code}\n" http://<SERVER_IP>:8081/                      # 200
+curl -s -o /dev/null -w "%{http_code}\n" http://<SERVER_IP>:8081/api/auth/providers    # 200
+curl -s -o /dev/null -w "%{http_code}\n" http://<SERVER_IP>:8081/api/score             # 401 + needLogin
+curl -s -o /dev/null -w "%{http_code}\n" http://<SERVER_IP>:8081/feed/cls?limit=3      # 200 + 入库 news_items
 ```
 
 - 端到端验证（临时钱包）：曾 **19/19 通过**（登录、nonce 重放拒绝、评分、缓存命中、手改/重置、已读、Prompt 失效、跨用户隔离、迁移不变量）；校验脚本已移除。
@@ -83,24 +89,24 @@ cp .env /tmp/crawler.prod.env
 
 # 2. 构建并上传
 pnpm build
-ssh root@134.175.155.179 "mkdir -p /opt/dailyhot/crawler/{logs,data}"
+ssh root@<SERVER_IP> "mkdir -p /opt/dailyhot/crawler/{logs,data}"
 rsync -az dist package.json pnpm-lock.yaml ecosystem.config.cjs \
-  root@134.175.155.179:/opt/dailyhot/crawler/
-scp /tmp/crawler.prod.env root@134.175.155.179:/opt/dailyhot/crawler/.env
+  root@<SERVER_IP>:/opt/dailyhot/crawler/
+scp /tmp/crawler.prod.env root@<SERVER_IP>:/opt/dailyhot/crawler/.env
 
 # 3. 安装并启动
-ssh root@134.175.155.179 "chmod 600 /opt/dailyhot/crawler/.env && \
+ssh root@<SERVER_IP> "chmod 600 /opt/dailyhot/crawler/.env && \
   cd /opt/dailyhot/crawler && pnpm install --prod --frozen-lockfile && \
   pm2 start ecosystem.config.cjs && pm2 save"
 
 # 4. 验证
-curl -s -o /dev/null -w "%{http_code}\n" http://134.175.155.179:8081/feed/v2ex   # 200
+curl -s -o /dev/null -w "%{http_code}\n" http://<SERVER_IP>:8081/feed/v2ex   # 200
 ```
 
-> 若爬虫要部署到**另一台机器**：那台机器的 `.env` 用 `LIBSQL_URL=http://134.175.155.179:8080`
+> 若爬虫要部署到**另一台机器**：那台机器的 `.env` 用 `LIBSQL_URL=http://<SERVER_IP>:8080`
 > （带 `.env` 里的 Bearer token），然后在 Nginx 改一行：
 > ```bash
-> ssh root@134.175.155.179 "sed -i 's|server 127.0.0.1:6688;|server <爬虫IP>:6688;|' \
+> ssh root@<SERVER_IP> "sed -i 's|server 127.0.0.1:6688;|server <爬虫IP>:6688;|' \
 >   /etc/nginx/conf.d/dailyforyou.conf && nginx -t && nginx -s reload"
 > ```
 > 前端**无需重新构建**。
@@ -160,12 +166,12 @@ PWA_DISABLE=true ./deploy.sh
 # 后端
 cd backend && pnpm build
 rsync -az --timeout=60 dist package.json pnpm-lock.yaml ecosystem.config.cjs \
-  root@134.175.155.179:/opt/dailyhot/back/
-ssh root@134.175.155.179 "cd /opt/dailyhot/back && pnpm install --prod --frozen-lockfile && pm2 restart dailyhot-back --update-env"
+  root@<SERVER_IP>:/opt/dailyhot/back/
+ssh root@<SERVER_IP> "cd /opt/dailyhot/back && pnpm install --prod --frozen-lockfile && pm2 restart dailyhot-back --update-env"
 
 # 前端
 cd ../frontend && PWA_DISABLE=true pnpm build
-rsync -az --timeout=60 --delete dist/ root@134.175.155.179:/opt/dailyhot/front/dist/
+rsync -az --timeout=60 --delete dist/ root@<SERVER_IP>:/opt/dailyhot/front/dist/
 ```
 
 ---
@@ -174,16 +180,16 @@ rsync -az --timeout=60 --delete dist/ root@134.175.155.179:/opt/dailyhot/front/d
 
 ```bash
 # 服务状态与日志
-ssh root@134.175.155.179 "pm2 list; pm2 logs dailyhot-back --lines 50 --nostream"
+ssh root@<SERVER_IP> "pm2 list; pm2 logs dailyhot-back --lines 50 --nostream"
 
 # 重启
-ssh root@134.175.155.179 "pm2 restart dailyhot-back --update-env"
+ssh root@<SERVER_IP> "pm2 restart dailyhot-back --update-env"
 
 # Nginx
-ssh root@134.175.155.179 "nginx -t && nginx -s reload; ss -lntp | grep 8081"
+ssh root@<SERVER_IP> "nginx -t && nginx -s reload; ss -lntp | grep 8081"
 
 # 数据库规模
-ssh root@134.175.155.179 "cd /opt/dailyhot/back && node --input-type=module -e \"
+ssh root@<SERVER_IP> "cd /opt/dailyhot/back && node --input-type=module -e \"
 import fs from 'node:fs';
 const env=fs.readFileSync('.env','utf8');
 const pick=k=>{const m=new RegExp('^'+k+'=(.*)\\$','m').exec(env);return m?m[1].replace(/^\\\"|\\\"\\$/g,''):''};

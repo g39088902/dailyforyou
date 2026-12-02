@@ -31,7 +31,7 @@
 
 ```bash
 # ① 生产健康快照（ETag + 60s 缓存，随时可查）
-curl -sk https://134.175.155.179:8081/api/sources
+curl -sk https://<SERVER_IP>:8081/api/sources
 
 # ② 逐源失败与产出（在服务器上走 libSQL HTTP）
 #    select source_key, status, items_written, error from crawl_runs order by started_at desc

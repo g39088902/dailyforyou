@@ -1,49 +1,51 @@
 # DailyForYou 服务器部署与更新运维手册 (DEPLOYMENT.md)
 
-本文档记录 DailyForYou 各服务在 `134.175.155.179` 上的**实际**部署布局、更新流程与运维操作。
+本文档记录 DailyForYou 各服务在 `<SERVER_IP>` 上的**实际**部署布局、更新流程与运维操作。
 
 > **当前部署状态**：前端（静态）+ 用户与新闻服务（`backend` :6690）作为统一服务运行；
-> 爬虫（`crawler`）已解耦为**离线/定时数据搬运工（无 HTTP 服务）**，可部署在家庭宽带物理机上定时抓取并写入云端 libSQL（:8080）。
+> 爬虫（`crawler`）已解耦为**离线/定时数据搬运工（无 HTTP 服务）**，可部署在家庭宽带物理机上定时抓取并写入云端 libSQL（经 18443 反代）。
 
 ---
 
 ## 1. 架构拓扑与运行环境
 
 ### 1.1 基本信息
-- **公网 IP**：`134.175.155.179`
-- **SSH 登录**：`ssh root@134.175.155.179`
-- **Web 访问入口**：👉 **`http://134.175.155.179:8081`**
-- **安全组放行**：仅需 `8081`（站点）与 `8080`（libSQL，既有）；`6690` 一律不对外
-- **运行时环境**：Node.js `v22.22.1`、Nginx、pnpm `12.14.0`、PM2 `7.0.4`（systemd 托管）
+- **公网 IP**：`<SERVER_IP>`
+- **SSH 登录**：`ssh root@<SERVER_IP>`
+- **Web 访问入口**：👉 **`https://39088902.xyz:18443`**
+- **安全组放行**：仅需 `18443`（HTTPS 站点 + libSQL 反代）；`6690`、`8091` 一律不对外。**不使用 80 / 443 / 8080 / 8081**
+- **运行时环境**：Node.js `v22.23.5`、Nginx `1.26.3`、pnpm `9.15.0`、PM2 `5.4.3`（systemd 托管）、Docker（运行 sqld）
+- **TLS 证书**：Let's Encrypt，acme.sh 以 `TLS-ALPN-01` 签发。443 仅在续期时由 acme.sh 临时占用数十秒，平时完全空闲；到期 2027-03-02 自动续期
 
 ### 1.2 端口分配（重要）
 
 | 端口 | 用途 | 监听地址 | 说明 |
 | :--- | :--- | :--- | :--- |
-| `80` | 既有业务（python / uvicorn） | `0.0.0.0` | **不可占用** |
-| `8080` | libSQL（Nginx 反代 sqld + Bearer 校验） | `0.0.0.0` | 既有服务，数据持久层 |
-| `8088` | sqld 本体 | `127.0.0.1` | 仅本机 |
-| `8081` | **DailyForYou 站点（本手册）** | `0.0.0.0` | Nginx 新站点入口 |
-| `6690` | 用户与新闻后端服务 `backend` | `127.0.0.1` | 仅 Nginx 反代，全站唯一 API |
-| ~~`6688`~~ | 爬虫已无 HTTP 服务（已废除） | — | 爬虫作为定时任务出站直连 8080 库 |
+| `18443` | **DailyForYou 站点 + `/api` + libSQL(hrana) 反代** | `0.0.0.0` | 唯一对外入口 |
+| `6690` | 用户与新闻后端服务 `backend` | `127.0.0.1` | 仅 Nginx 反代 |
+| `8091` | sqld（Docker 容器） | `127.0.0.1` | 仅容器映射，不对外 |
+| `80` / `8080` / `8081` | **禁止使用** | — | 按用户要求全部不占用 |
+| ~~`6688`~~ | 爬虫已无 HTTP 服务（已废除） | — | 爬虫作为定时任务出站直连 `https://39088902.xyz:18443` 库端点 |
 
 ### 1.3 架构拓扑图
 
 ```mermaid
 flowchart TD
-    subgraph CloudServer["云服务器 (134.175.155.179)"]
-        User["用户浏览器\nhttp://134.175.155.179:8081"] -->|HTTP| Nginx["Nginx :8081"]
+    subgraph CloudServer["云服务器 (<SERVER_IP>)"]
+        User["用户浏览器\nhttps://39088902.xyz:18443"] -->|HTTPS 18443| Nginx["Nginx :18443"]
         Nginx -->|"/ 静态资源"| FrontDist["/opt/dailyhot/front/dist"]
         Nginx -->|"/api/*"| UserSvc["后端统一服务 (Hono)\n127.0.0.1:6690\n(鉴权/评分/从DB供给新闻)"]
-        UserSvc <--> DB["libSQL (:8080) → sqld :8088\n(news_items / users...)"]
+        Nginx -->|"/(v2|v3)/* 与 /version"| Sqld["sqld 容器 :8091\nJWT 鉴权"]
+        UserSvc <--> Sqld
         UserSvc <--> DeepSeek["DeepSeek API（评分）"]
+        Sqld --- DataDir["/opt/dailyhot/sqld/data"]
     end
 
-    subgraph HomePC["家庭宽带主机 (待实施)"]
+    subgraph HomePC["家庭宽带主机（爬虫）"]
         HomeCrawler["爬虫定时执行器\n(PM2 daemon 或 crontab)\n无 HTTP 服务"]
         HomeCrawler -->|"出站抓取"| TargetSites["外网源站 (财联社/新浪/彭博等)"]
         HomeCrawler -.->|"DeepSeek 汉化"| DeepSeek
-        HomeCrawler -->|"单向出站写入 (LIBSQL_URL:8080)"| DB
+        HomeCrawler -->|"单向出站写入\n(LIBSQL_URL=https://39088902.xyz:18443)"| Nginx
     end
 ```
 
@@ -63,17 +65,23 @@ flowchart TD
 │   ├── dist/                          # tsc 编译产物，PM2 直接运行 dist/index.js
 │   ├── node_modules/                  # pnpm install --prod
 │   ├── logs/                          # PM2 与 winston 日志
-│   ├── data/                          # 仅本地 SQLite 模式使用
 │   ├── ecosystem.config.cjs           # PM2：dailyhot-back
 │   └── package.json / pnpm-lock.yaml
-└── front/
-    └── dist/                          # Vite 构建产物，Nginx 直接托管
+├── front/
+│   └── dist/                          # Vite 构建产物，Nginx 直接托管
+├── data/
+│   └── dailyforyou.backup.sqlite      # 迁移时的初始快照（21MB，只读备份）
+└── sqld/
+    └── data/                          # sqld 数据目录（Docker volume）
+        ├── dbs/default/data           # 主库 SQLite 文件
+        └── metastore/                 # sqld 元数据
 ```
 
-- **Nginx 站点配置**：`/etc/nginx/conf.d/dailyforyou.conf`（监听 8081）
-- **既有 libSQL 配置**：`/etc/nginx/conf.d/sqld.conf`（监听 8080，**不要动**）
+- **Nginx 站点配置**：`/etc/nginx/conf.d/dailyforyou.conf`（监听 **18443**，版本已纳入仓库 `deploy/nginx-39088902.xyz.conf`）
+- **sqld 容器**：`docker run --name dailyforyou-sqld`，映射 `127.0.0.1:8091`，`--auth-jwt-key-file` 强制 JWT
+- **JWT 密钥**：Ed25519，私钥在本地 `/tmp/sqld_ed25519`，公钥在服务器 `/opt/dailyhot/data/sqld_ed25519.pub`
 - **PM2 进程**：`dailyhot-back`，由 systemd `pm2-root.service` 托管，开机自启
-- **前端构建变量**：`frontend/.env.production` → `VITE_GLOBAL_API="/api"`、`VITE_FEED_API="/feed"`
+- **前端构建变量**：`frontend/.env.production` → `VITE_GLOBAL_API="/api"`、`VITE_FEED_API="/api"`
 
 ---
 
@@ -89,19 +97,19 @@ cd backend
 pnpm build
 
 rsync -az dist package.json pnpm-lock.yaml ecosystem.config.cjs \
-  root@134.175.155.179:/opt/dailyhot/back/
+  root@<SERVER_IP>:/opt/dailyhot/back/
 
 # 仅当 package.json / lock 有变动时才需要
-ssh root@134.175.155.179 "cd /opt/dailyhot/back && pnpm install --prod --frozen-lockfile"
+ssh root@<SERVER_IP> "cd /opt/dailyhot/back && pnpm install --prod --frozen-lockfile"
 
-ssh root@134.175.155.179 "pm2 restart dailyhot-back --update-env"
+ssh root@<SERVER_IP> "pm2 restart dailyhot-back --update-env"
 ```
 
 验证：
 
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" http://134.175.155.179:8081/api/auth/providers   # 200
-curl -s -o /dev/null -w "%{http_code}\n" http://134.175.155.179:8081/api/score            # 401
+curl -s -o /dev/null -w "%{http_code}\n" https://39088902.xyz:18443/api/auth/providers   # 200
+curl -s -o /dev/null -w "%{http_code}\n" https://39088902.xyz:18443/api/score            # 401
 ```
 
 ### 场景 B：仅更新前端
@@ -110,7 +118,7 @@ curl -s -o /dev/null -w "%{http_code}\n" http://134.175.155.179:8081/api/score  
 cd frontend
 pnpm build      # 自动读取 .env.production（/api、/feed）
 
-rsync -az --delete dist/ root@134.175.155.179:/opt/dailyhot/front/dist/
+rsync -az --delete dist/ root@<SERVER_IP>:/opt/dailyhot/front/dist/
 ```
 
 > 前端是纯静态，无需重启进程。若浏览器命中 Service Worker 缓存，强制刷新即可。
@@ -118,43 +126,43 @@ rsync -az --delete dist/ root@134.175.155.179:/opt/dailyhot/front/dist/
 ### 场景 C：一次更新前端 + 用户服务
 
 ```bash
-cd backend && pnpm build && rsync -az dist package.json pnpm-lock.yaml ecosystem.config.cjs root@134.175.155.179:/opt/dailyhot/back/ && cd ..
-cd frontend && pnpm build && rsync -az --delete dist/ root@134.175.155.179:/opt/dailyhot/front/dist/ && cd ..
-ssh root@134.175.155.179 "pm2 restart dailyhot-back --update-env"
+cd backend && pnpm build && rsync -az dist package.json pnpm-lock.yaml ecosystem.config.cjs root@<SERVER_IP>:/opt/dailyhot/back/ && cd ..
+cd frontend && pnpm build && rsync -az --delete dist/ root@<SERVER_IP>:/opt/dailyhot/front/dist/ && cd ..
+ssh root@<SERVER_IP> "pm2 restart dailyhot-back --update-env"
 ```
 
 ### 场景 D：首次全新部署（换机时照此重来）
 
 ```bash
 # 1. 目录
-ssh root@134.175.155.179 "mkdir -p /opt/dailyhot/back/{logs,data} /opt/dailyhot/front"
+ssh root@<SERVER_IP> "mkdir -p /opt/dailyhot/back/{logs,data} /opt/dailyhot/front"
 
 # 2. 用户服务
 cd backend && pnpm build
 rsync -az dist package.json pnpm-lock.yaml ecosystem.config.cjs scripts \
-  root@134.175.155.179:/opt/dailyhot/back/
-scp .env root@134.175.155.179:/opt/dailyhot/back/.env
-ssh root@134.175.155.179 "chmod 600 /opt/dailyhot/back/.env && cd /opt/dailyhot/back && \
+  root@<SERVER_IP>:/opt/dailyhot/back/
+scp .env root@<SERVER_IP>:/opt/dailyhot/back/.env
+ssh root@<SERVER_IP> "chmod 600 /opt/dailyhot/back/.env && cd /opt/dailyhot/back && \
   pnpm install --prod --frozen-lockfile && pm2 start ecosystem.config.cjs && pm2 save"
 
 # 3. 前端
 cd ../frontend && pnpm build
-rsync -az dist/ root@134.175.155.179:/opt/dailyhot/front/dist/
+rsync -az dist/ root@<SERVER_IP>:/opt/dailyhot/front/dist/
 
 # 4. Nginx（配置见 4.2）后 reload
-ssh root@134.175.155.179 "nginx -t && nginx -s reload"
+ssh root@<SERVER_IP> "nginx -t && nginx -s reload"
 ```
 
 > 生产 `.env` 与本地 `.env` 的差异：
-> `HOST=127.0.0.1`、`LIBSQL_URL=http://127.0.0.1:8080`、
-> `AUTH_DOMAIN=134.175.155.179:8081`、`AUTH_URI=http://134.175.155.179:8081`。
+> `HOST=127.0.0.1`、`LIBSQL_URL=http://127.0.0.1:8091`、
+> `AUTH_DOMAIN=39088902.xyz`、`AUTH_URI=https://39088902.xyz:18443`。
 > `HOST` 不能留默认 `0.0.0.0`，否则 6690 会直接暴露在公网网卡上。
 
 ---
 
 ## 4. 云端常用运维命令清单
 
-登录服务器：`ssh root@134.175.155.179`
+登录服务器：`ssh root@<SERVER_IP>`
 
 ### 4.1 服务管理 (PM2)
 ```bash
@@ -190,11 +198,10 @@ nginx -t
 nginx -s reload
 
 # 站点配置与既有 libSQL 配置
-ls -l /etc/nginx/conf.d/dailyforyou.conf      # 本项目，监听 8081
-ls -l /etc/nginx/conf.d/sqld.conf             # 既有 libSQL，监听 8080，勿改
+ls -l /etc/nginx/conf.d/dailyforyou.conf      # 本项目，监听 18443
 
-# 查看 8081 是否在监听
-ss -lntp | grep 8081
+# 查看 18443 是否在监听
+ss -lntp | grep 18443
 
 # 错误日志
 tail -f /var/log/nginx/error.log
@@ -205,12 +212,14 @@ tail -f /var/log/nginx/error.log
 
 ### 4.3 数据库检查与备份
 
-生产使用本机 libSQL（`LIBSQL_URL=http://127.0.0.1:8080` → Nginx 反代 → sqld `127.0.0.1:8088`），
-**不是**本地 SQLite 文件；sqld 数据目录 `/var/lib/sqld` 由既有服务管理，不要手动改文件。
+生产使用本机 sqld：backend 直连 `http://127.0.0.1:8091`，crawler 经 `https://39088902.xyz:18443` 的 hrana 反代写入。
+sqld 数据由 Docker 容器挂载在 `/opt/dailyhot/sqld/data`，**不要手动改目录内文件**。
 
 ```bash
-# 连通性（8080 需要 Bearer 令牌，取 .env 里的 LIBSQL_AUTH_TOKEN）
-curl -s -H "Authorization: Bearer <LIBSQL_AUTH_TOKEN>" http://127.0.0.1:8080/health
+# 连通性（sqld 强制 JWT，令牌取 .env 里的 LIBSQL_AUTH_TOKEN）
+curl -s -X POST http://127.0.0.1:8091/v2/pipeline \
+  -H "Authorization: Bearer <LIBSQL_AUTH_TOKEN>" -H "Content-Type: application/json" \
+  -d '{"requests":[{"type":"execute","stmt":{"sql":"SELECT 1"}},{"type":"close"}]}'
 
 # 表规模速查
 cd /opt/dailyhot/back && node --input-type=module -e "
@@ -235,7 +244,8 @@ for (const t of ['users','auth_identities','user_news_states']) {
 2. **不要引入外部 SQLite 驱动**：
    项目使用 Node.js 22 原生 `node:sqlite`（`DatabaseSync`），不要在服务器执行 `pnpm add better-sqlite3` 或 `sqlite3`。
 3. **端口不可乱占**：
-   80 是既有 python 业务、8080 是既有 libSQL 反代；本项目站点固定 **8081**（见 1.2 端口分配）。
+   `80` / `443` / `8080` / `8081` 一律不得监听（用户明确要求，避免被扫描器与 GFW 探测）。
+   本项目站点固定 **18443**，后端 6690 与 sqld 8091 只绑 `127.0.0.1`（见 1.2 端口分配）。
 
 ---
 
@@ -290,17 +300,17 @@ import('@libsql/client').then(async ({createClient})=>{
 ```bash
 # 1. 爬虫（部署后才有这一步）
 cd crawler && pnpm build && rsync -az dist package.json pnpm-lock.yaml ecosystem.config.cjs \
-  root@134.175.155.179:/opt/dailyhot/crawler/
-ssh root@134.175.155.179 "pm2 restart dailyhot-crawler --update-env"
+  root@<SERVER_IP>:/opt/dailyhot/crawler/
+ssh root@<SERVER_IP> "pm2 restart dailyhot-crawler --update-env"
 
 # 2. 用户服务
 cd ../backend && pnpm build && rsync -az dist package.json pnpm-lock.yaml ecosystem.config.cjs \
-  root@134.175.155.179:/opt/dailyhot/back/
-ssh root@134.175.155.179 "pm2 restart dailyhot-back --update-env"
+  root@<SERVER_IP>:/opt/dailyhot/back/
+ssh root@<SERVER_IP> "pm2 restart dailyhot-back --update-env"
 
 # 3. 前端
 cd ../frontend && pnpm build && rsync -az --delete dist/ \
-  root@134.175.155.179:/opt/dailyhot/front/dist/
+  root@<SERVER_IP>:/opt/dailyhot/front/dist/
 ```
 
 > 表归属分离，任一服务单独重启都不会丢数据。用户服务重启期间登录与评分短暂不可用，
@@ -335,9 +345,9 @@ cd ../frontend && pnpm build && rsync -az --delete dist/ \
 
 2. **配置环境变量 (`crawler/.env`)**：
    ```bash
-   # 指向云服务器开放的 libSQL 端口与认证令牌
-   LIBSQL_URL="http://134.175.155.179:8080"
-   LIBSQL_AUTH_TOKEN="dailyhot_libsql_2026_secret_token"
+   # 指向云服务器的 hrana 反代端点与 JWT（令牌在 ~/.dailyforyou/sqld_client.jwt 或服务器 .env）
+   LIBSQL_URL="https://39088902.xyz:18443"
+   LIBSQL_AUTH_TOKEN="<JWT>"
 
    # DeepSeek 翻译密钥（用于 Bloomberg、Reuters 等外文信源汉化）
    DEEPSEEK_API_KEY="sk-xxxxxxxx"
@@ -359,30 +369,19 @@ cd ../frontend && pnpm build && rsync -az --delete dist/ \
      */15 * * * * cd /path/to/DailyForYou/crawler && /usr/local/bin/pnpm crawl >> /var/log/dailyhot-crawl.log 2>&1
      ```
 
-### 7.2 云服务器 Nginx 配置简化
+### 7.2 云服务器 Nginx 配置
 
-云服务器上的 Nginx 只需负责静态前端和 `backend :6690`：
+完整配置以仓库内 `deploy/nginx-39088902.xyz.conf` 为准（监听 **18443**，含 `/api` 反代、
+libSQL hrana 端点 `^/(v2|v3)/` 反代、以及非匹配 SNI 的 `ssl_reject_handshake`）。
+部署方式：
 
-```nginx
-server {
-    listen 8081;
-    server_name 134.175.155.179;
-
-    # 前端静态资源
-    location / {
-        root /opt/dailyhot/front/dist;
-        try_files $uri $uri/ /index.html;
-    }
-
-    # 统一后端 API（包含鉴权、评分、以及直接从 news_items 读取新闻）
-    location /api/ {
-        proxy_pass http://127.0.0.1:6690/;
-        proxy_set_header Host $host;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-    }
-}
+```bash
+scp deploy/nginx-39088902.xyz.conf root@<SERVER_IP>:/etc/nginx/conf.d/dailyforyou.conf
+ssh root@<SERVER_IP> "nginx -t && systemctl reload nginx"
 ```
+
+不要手写简化版——`/api/` 反代少了 `proxy_buffering off` 会让评分接口长等待被截断，
+漏了 `^/(v2|v3)/` 反代则 crawler 无法写入。
 
 1. **各自本地 SQLite**（最简单）：爬虫 `news.sqlite`、用户 `users.sqlite`，零共享。
 2. **共享一个 libSQL**：两边 `LIBSQL_URL` 指向同一地址，表不重叠，互不影响。
@@ -395,4 +394,4 @@ server {
 1. **HTTPS**：前端是 https 时两个 API 也必须 https，否则浏览器会拦截混合内容。
 2. **CORS**：直连模式确认 `ALLOWED_DOMAIN` 覆盖前端域名；同域反代模式不涉及。
 3. **时钟**：JWT 与 nonce 依赖服务器时间，两台机器都要开 NTP。
-4. **防火墙**：6690 只对 Nginx 或前端网段开放；6688 可公网只读，也可只走内网反代。
+4. **防火墙**：6690 与 8091 只绑 `127.0.0.1`；对外只开 18443。爬虫无端口，纯出站。
